@@ -162,6 +162,8 @@
         # Batch request id -> the cache key of the request that id stands for, so a paged response is
         # cached under its own key once the request loop has ended.
         $batchCacheKeys = @{}
+        # Batch request id -> the request, so each response finds its request without scanning the list.
+        $batchRequestsById = @{}
 
         # Batched requests that Graph throttled are retried up to this many attempts in all, waiting for the
         # Retry-After header, capped so one request cannot hold up the run for long.
@@ -267,6 +269,7 @@
                     $listRequests.Add($request)
                     # Kept beside the request rather than on it, so the key never reaches the batch body.
                     $batchCacheKeys[[string]$request.id] = $requestCacheKey
+                    $batchRequestsById[[string]$request.id] = $request
                 } else {
                     $results = Invoke-MtGraphRequestCache -Method $($Method) -Uri (Resolve-TransportUri $uriQueryEndpointFinal.Uri) -CacheKey $requestCacheKey -Headers @{ ConsistencyLevel = $ConsistencyLevel } -OutputType $OutputType -DisableCache:$DisableCache -Body $Body
                     Complete-Result -Results $results -DisablePaging $DisablePaging -CacheKey $requestCacheKey
@@ -316,7 +319,7 @@
 
                 foreach ($response in ($batchResponses | Sort-Object -Property { [int]$_.id })) {
                     $status = [int]$response.status
-                    $request = $listRequests | Where-Object { [string]$_.id -eq [string]$response.id } | Select-Object -First 1
+                    $request = $batchRequestsById[[string]$response.id]
                     if ($status -eq 404) {
                         # An object that does not exist, such as a deleted user, returns nothing, as it would on its own.
                         Write-Verbose "Graph returned 404 Not Found for '$($request.url)' in a batch. Skipping it."
