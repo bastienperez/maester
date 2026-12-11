@@ -386,36 +386,56 @@
     Write-Verbose 'Test-MtHighRiskAppPermissions: Checking applications for high-risk permissions'
     $allApiAssignments = [System.Collections.Generic.List[PSCustomObject]]::new()
 
-    $allServicePrincipals = Invoke-MtGraphRequest -RelativeUri 'servicePrincipals'
-    foreach ($sp in $allServicePrincipals) {
-        if (([string]::IsNullOrEmpty($sp.Id))) {
-            continue
+    $allServicePrincipals = @(Invoke-MtGraphRequest -RelativeUri 'servicePrincipals' | Where-Object { -not [string]::IsNullOrEmpty($_.id) })
+
+    # Application permissions: one appRoleAssignments request per service principal, sent in batches of 20
+    # and cached, with every page read. The service principal is the assignment's principalId.
+    $appRoleAssignmentsBySp = @{}
+    if ($allServicePrincipals.Count -gt 0) {
+        $assignmentUris = foreach ($sp in $allServicePrincipals) { "servicePrincipals/$($sp.id)/appRoleAssignments" }
+        foreach ($assignment in @(Invoke-MtGraphRequest -RelativeUri $assignmentUris)) {
+            $key = [string]$assignment.principalId
+            if (-not $appRoleAssignmentsBySp.ContainsKey($key)) { $appRoleAssignmentsBySp[$key] = [System.Collections.Generic.List[object]]::new() }
+            $appRoleAssignmentsBySp[$key].Add($assignment)
         }
+    }
+
+    # Delegated permissions: every grant of the tenant in one paged request. The service principal is the grant's clientId.
+    $permissionGrantsBySp = @{}
+    foreach ($grant in @(Invoke-MtGraphRequest -RelativeUri 'oauth2PermissionGrants')) {
+        $key = [string]$grant.clientId
+        if (-not $permissionGrantsBySp.ContainsKey($key)) { $permissionGrantsBySp[$key] = [System.Collections.Generic.List[object]]::new() }
+        $permissionGrantsBySp[$key].Add($grant)
+    }
+
+    foreach ($sp in $allServicePrincipals) {
+        $spId = [string]$sp.id
         $spUrl = "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/ManagedAppMenuBlade/~/Overview/objectId/$($sp.id)/appId/$($sp.appId)"
 
-        $spAppRoleAssignments = Invoke-MgGraphRequest -Uri "/v1.0/servicePrincipals/$($sp.Id)/appRoleAssignments" -Method GET
-        $spAppRoleAssignments.value | ForEach-Object {
+        foreach ($assignment in @($appRoleAssignmentsBySp[$spId])) {
+            if (-not $assignment) { continue }
             $allApiAssignments.Add([PSCustomObject]@{
                     appDisplayName = $sp.appDisplayName
-                    objectId       = $sp.Id
+                    objectId       = $sp.id
                     appId          = $sp.appId
                     appUrl         = $spUrl
-                    permissionId   = $_.appRoleId
+                    permissionId   = $assignment.appRoleId
                     permissionName = $null
                     type           = 'Application'
                 })
         }
 
-        $spOauth2PermissionGrants = Invoke-MgGraphRequest -Uri "/v1.0/servicePrincipals/$($sp.Id)/oauth2PermissionGrants" -Method GET
-        $spOauth2PermissionGrants.value | ForEach-Object {
-            $_.scope.Split(' ') | ForEach-Object {
+        foreach ($grant in @($permissionGrantsBySp[$spId])) {
+            if (-not $grant -or -not $grant.scope) { continue }
+            foreach ($scope in ($grant.scope -split ' ')) {
+                if (-not $scope) { continue }
                 $allApiAssignments.Add([PSCustomObject]@{
                         appDisplayName = $sp.appDisplayName
-                        objectId       = $sp.Id
+                        objectId       = $sp.id
                         appId          = $sp.appId
                         appUrl         = $spUrl
                         permissionId   = $null
-                        permissionName = $_.Trim()
+                        permissionName = $scope
                         type           = 'Delegated'
                     })
             }
